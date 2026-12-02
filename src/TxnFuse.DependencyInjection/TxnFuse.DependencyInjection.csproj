@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>TxnFuse.DependencyInjection</PackageId>
+    <Description>Microsoft dependency injection registration for TxnFuse.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TxnFuse.Abstractions\TxnFuse.Abstractions.csproj" />
+    <ProjectReference Include="..\TxnFuse.Core\TxnFuse.Core.csproj" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

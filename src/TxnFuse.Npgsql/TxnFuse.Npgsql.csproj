@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>TxnFuse.Npgsql</PackageId>
+    <Description>Npgsql provider integration and PostgreSQL failure classification for TxnFuse.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TxnFuse.Abstractions\TxnFuse.Abstractions.csproj" />
+    <ProjectReference Include="..\TxnFuse.Core\TxnFuse.Core.csproj" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

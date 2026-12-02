@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TxnFuse.Abstractions/TxnFuse.Abstractions.csproj" />
+    <Project Path="src/TxnFuse.Core/TxnFuse.Core.csproj" />
+    <Project Path="src/TxnFuse.DependencyInjection/TxnFuse.DependencyInjection.csproj" />
+    <Project Path="src/TxnFuse.EntityFrameworkCore/TxnFuse.EntityFrameworkCore.csproj" />
+    <Project Path="src/TxnFuse.Npgsql/TxnFuse.Npgsql.csproj" />
+    <Project Path="src/TxnFuse/TxnFuse.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TxnFuse.IntegrationTests/TxnFuse.IntegrationTests.csproj" />
+    <Project Path="tests/TxnFuse.Tests/TxnFuse.Tests.csproj" />
+  </Folder>
+</Solution>
