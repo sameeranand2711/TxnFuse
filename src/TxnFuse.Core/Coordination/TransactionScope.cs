@@ -387,6 +387,8 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 throw new InvalidOperationException("A rollback-only transaction cannot be authorized for external commit.", _rollbackReason);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (HasActiveChildren())
             {
                 throw new InvalidOperationException("Cannot prepare while nested work is still active.");
@@ -404,6 +406,8 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 {
                     await callback(this, cancellationToken).ConfigureAwait(false);
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
             }
             catch (Exception exception)
             {

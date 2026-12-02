@@ -10,5 +10,6 @@
     <ProjectReference Include="..\TxnFuse.Core\TxnFuse.Core.csproj" />
     <ProjectReference Include="..\TxnFuse.DependencyInjection\TxnFuse.DependencyInjection.csproj" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="lib\net10.0\_._" Pack="true" PackagePath="lib/net10.0/_._" />
   </ItemGroup>
 </Project>
