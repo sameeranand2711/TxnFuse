@@ -2,6 +2,7 @@
   <PropertyGroup>
     <PackageId>TxnFuse</PackageId>
     <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
     <Description>Convenience package for explicit transaction coordination using TxnFuse.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>

@@ -25,6 +25,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         public DbTransaction Transaction => scope.Transaction;
         public TransactionOutcome Outcome => scope.Outcome;
         public bool IsRollbackOnly => scope.IsRollbackOnly;
+        public Exception? RollbackReason => scope.RollbackReason;
 
         public void MarkRollbackOnly(Exception? reason = null) => scope.MarkRollbackOnly(reason);
 
@@ -39,10 +40,10 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             ExecuteChildAsync(() => scope.ExecuteSavepointFromNestedContextAsync(operation, cancellationToken));
 
         public void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
-            scope.RegisterBeforeCommit(callback);
+            scope.RegisterBeforeCommitFromNestedContext(callback);
 
         public void RegisterAfterCommit(Func<TransactionIdentity, CancellationToken, ValueTask> callback) =>
-            scope.RegisterAfterCommit(callback);
+            scope.RegisterAfterCommitFromNestedContext(callback);
 
         private async ValueTask<T> ExecuteChildAsync<T>(Func<ValueTask<T>> execute)
         {
@@ -112,6 +113,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
     public DbTransaction Transaction => _transaction;
     public TransactionOutcome Outcome => _outcome;
     public bool IsRollbackOnly => _rollbackOnly;
+    public Exception? RollbackReason => _rollbackReason;
     public IReadOnlyList<Exception> NotificationErrors => _notificationErrors;
     public IReadOnlyList<Exception> CleanupErrors => _cleanupErrors;
     public TransactionFailureStage FailureStage => _failureStage;
@@ -121,6 +123,11 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         lock (_stateGate)
         {
             EnsureActiveUnsafe();
+            if (_finalizationActive != 0)
+            {
+                throw new InvalidOperationException("Cannot change rollback-only state during finalization.");
+            }
+
             _rollbackOnly = true;
             _rollbackReason ??= reason;
         }
@@ -277,22 +284,50 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         }
     }
 
-    public void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback)
+    public void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
+        RegisterBeforeCommitCore(callback, allowNestedContext: false);
+
+    internal void RegisterBeforeCommitFromNestedContext(
+        Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
+        RegisterBeforeCommitCore(callback, allowNestedContext: true);
+
+    private void RegisterBeforeCommitCore(
+        Func<ITransactionContext, CancellationToken, ValueTask> callback,
+        bool allowNestedContext)
     {
         ArgumentNullException.ThrowIfNull(callback);
         lock (_stateGate)
         {
             EnsureActiveUnsafe();
+            if (_finalizationActive != 0 || (!allowNestedContext && _activeChildren != 0))
+            {
+                throw new InvalidOperationException("Cannot register callbacks during finalization or overlapping nested work.");
+            }
+
             _beforeCommit.Add(callback);
         }
     }
 
-    public void RegisterAfterCommit(Func<TransactionIdentity, CancellationToken, ValueTask> callback)
+    public void RegisterAfterCommit(Func<TransactionIdentity, CancellationToken, ValueTask> callback) =>
+        RegisterAfterCommitCore(callback, allowNestedContext: false);
+
+    internal void RegisterAfterCommitFromNestedContext(
+        Func<TransactionIdentity, CancellationToken, ValueTask> callback) =>
+        RegisterAfterCommitCore(callback, allowNestedContext: true);
+
+    private void RegisterAfterCommitCore(
+        Func<TransactionIdentity, CancellationToken, ValueTask> callback,
+        bool allowNestedContext)
     {
         ArgumentNullException.ThrowIfNull(callback);
         lock (_stateGate)
         {
             EnsureActiveUnsafe();
+            if (_finalizationActive != 0 || (!allowNestedContext && _activeChildren != 0))
+            {
+                throw new InvalidOperationException("Cannot register callbacks during finalization or overlapping nested work.");
+            }
+
             _afterCommit.Add(callback);
         }
     }

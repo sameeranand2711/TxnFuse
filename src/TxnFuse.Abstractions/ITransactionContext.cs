@@ -26,6 +26,9 @@ public interface ITransactionContext
     /// <summary>Whether a participant has requested that the owning transaction not commit.</summary>
     bool IsRollbackOnly { get; }
 
+    /// <summary>The first failure that requested rollback-only, if one was supplied.</summary>
+    Exception? RollbackReason { get; }
+
     /// <summary>Requests rollback-only without granting the participant completion authority.</summary>
     void MarkRollbackOnly(Exception? reason = null);
 

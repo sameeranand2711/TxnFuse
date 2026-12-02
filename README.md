@@ -20,6 +20,16 @@ implicit connection fallback, distributed commit, or independent database schema
 All packages target `net10.0`. Npgsql, EF Core, and Dapper are not dependencies of the convenience
 package. Dapper works through its standard `connection` and `transaction` arguments.
 
+```powershell
+dotnet add package TxnFuse --version 1.0.0-rc.1
+dotnet add package TxnFuse.Npgsql --version 1.0.0-rc.1
+dotnet add package TxnFuse.DependencyInjection --version 1.0.0-rc.1
+dotnet add package TxnFuse.EntityFrameworkCore --version 1.0.0-rc.1
+```
+
+Install only the optional provider packages in use. The `TxnFuse` convenience package already
+depends on Abstractions, Core, and DependencyInjection.
+
 ## PostgreSQL and dependency injection
 
 The application creates and owns its long-lived `NpgsqlDataSource`; TxnFuse opens and disposes

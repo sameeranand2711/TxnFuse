@@ -248,7 +248,8 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
             {
                 if (failure is null)
                 {
-                    failure = new InvalidOperationException("The transaction was marked rollback-only.");
+                    failure = scope.RollbackReason
+                        ?? new InvalidOperationException("The transaction was marked rollback-only.");
                     status = TransactionOperationStatus.Failed;
                 }
 
@@ -300,14 +301,20 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
                 }
             }
 
+            TransactionFailureStage resultStage = scope.FailureStage switch
+            {
+                TransactionFailureStage.None => stage,
+                TransactionFailureStage.Rollback when failure is not null => stage,
+                _ => scope.FailureStage
+            };
             var result = new TransactionResult<T>(
                 identity,
                 status,
                 scope.Outcome,
                 value,
                 failure,
-                scope.FailureStage == TransactionFailureStage.None ? stage : scope.FailureStage,
-                failure is null ? TransactionFailureKind.Unknown : _provider.ClassifyFailure(failure, stage),
+                resultStage,
+                failure is null ? TransactionFailureKind.Unknown : _provider.ClassifyFailure(failure, resultStage),
                 scope.IsRollbackOnly,
                 Stopwatch.GetElapsedTime(start),
                 scope.NotificationErrors,

@@ -173,6 +173,35 @@ public sealed class PostgreSqlCoordinationTests
     }
 
     [Fact]
+    public async Task CaughtJoinedFailurePreservesRollbackReasonAndPreventsCommit()
+    {
+        await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(_connectionString);
+        await CreateTableAsync(dataSource);
+        var coordinator = new TransactionCoordinator(
+            new TransactionOptions(),
+            new NpgsqlTransactionProvider(),
+            connectionFactory: new NpgsqlDataSourceConnectionFactory(dataSource));
+        Guid id = Guid.NewGuid();
+        var expectedFailure = new InvalidOperationException("nested participant failed");
+
+        TransactionResult<Guid> result = await coordinator.ExecuteAsync(
+            async (context, cancellationToken) =>
+            {
+                await InsertAsync(context.Connection, context.Transaction, id, "must roll back", cancellationToken);
+                await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                    await context.ExecuteJoinedAsync<Guid>(
+                        (_, _) => ValueTask.FromException<Guid>(expectedFailure),
+                        cancellationToken));
+                return TransactionDecision<Guid>.Success(id);
+            });
+
+        Assert.Equal(TransactionOperationStatus.Failed, result.OperationStatus);
+        Assert.Equal(TransactionOutcome.RolledBack, result.DatabaseOutcome);
+        Assert.Same(expectedFailure, result.Exception);
+        Assert.Equal(0, await CountAsync(dataSource, id));
+    }
+
+    [Fact]
     public async Task AuthorizedRetryUsesFreshTransactionAndPreservesLogicalIdentity()
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(_connectionString);
