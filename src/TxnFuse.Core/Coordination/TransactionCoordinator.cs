@@ -39,7 +39,8 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     private async ValueTask<ITransactionScope> BeginOwnedAsync(
         IsolationLevel? isolationLevel,
         TransactionIdentity identity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<TransactionFailureStage>? phaseChanged = null)
     {
         _options.Validate();
         cancellationToken.ThrowIfCancellationRequested();
@@ -48,6 +49,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
             throw new InvalidOperationException("No transaction connection factory is configured.");
         }
 
+        phaseChanged?.Invoke(TransactionFailureStage.ConnectionAcquisition);
         DbConnection connection;
         try
         {
@@ -61,6 +63,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
 
         try
         {
+            phaseChanged?.Invoke(TransactionFailureStage.ConnectionOpen);
             if (connection.State != ConnectionState.Open)
             {
                 await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -71,6 +74,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
                 throw new InvalidOperationException("The transaction connection did not enter the open state.");
             }
 
+            phaseChanged?.Invoke(TransactionFailureStage.TransactionBegin);
             if (!_provider.CanUse(connection, null))
             {
                 throw new InvalidOperationException(
@@ -225,9 +229,13 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
 
         try
         {
-            operationToken.ThrowIfCancellationRequested();
             stage = TransactionFailureStage.ConnectionAcquisition;
-            scope = await BeginOwnedAsync(null, identity, operationToken).ConfigureAwait(false);
+            operationToken.ThrowIfCancellationRequested();
+            scope = await BeginOwnedAsync(
+                null,
+                identity,
+                operationToken,
+                phaseChanged: currentStage => stage = currentStage).ConfigureAwait(false);
             identity = scope.Identity;
             activity?.SetTag("txnfuse.attempt.id", identity.AttemptId);
             stage = TransactionFailureStage.ParticipantExecution;
@@ -269,12 +277,6 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
             {
                 await TryRollbackAsync(scope).ConfigureAwait(false);
             }
-            else if (scope is null)
-            {
-                stage = cancellationToken.IsCancellationRequested
-                    ? TransactionFailureStage.ConnectionAcquisition
-                    : TransactionFailureStage.ConnectionOpen;
-            }
         }
         catch (Exception exception)
         {
@@ -301,12 +303,14 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
                 }
             }
 
-            TransactionFailureStage resultStage = scope.FailureStage switch
-            {
-                TransactionFailureStage.None => stage,
-                TransactionFailureStage.Rollback when failure is not null => stage,
-                _ => scope.FailureStage
-            };
+            TransactionFailureStage resultStage = failure is null
+                ? TransactionFailureStage.None
+                : scope.FailureStage switch
+                {
+                    TransactionFailureStage.None => stage,
+                    TransactionFailureStage.Rollback => stage,
+                    _ => scope.FailureStage
+                };
             var result = new TransactionResult<T>(
                 identity,
                 status,

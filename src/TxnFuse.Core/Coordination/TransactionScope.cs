@@ -394,6 +394,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 _lifecycle = Lifecycle.Completed;
                 _rollbackOnly = true;
                 _rollbackReason = exception;
+                await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
 
@@ -634,6 +635,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             _outcome = TransactionOutcome.Uncertain;
             _lifecycle = Lifecycle.Completed;
             _cleanupErrors.Add(exception);
+            await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
         }
 
