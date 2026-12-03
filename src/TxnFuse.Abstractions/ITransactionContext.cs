@@ -42,8 +42,14 @@ public interface ITransactionContext
         Func<ITransactionContext, CancellationToken, ValueTask<T>> operation,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Registers a transaction-local callback invoked before authoritative commit.</summary>
-    void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback);
+    /// <summary>
+    /// Registers a callback invoked before authoritative commit. The callback receives a restricted
+    /// preparation context: it may inspect the transaction, execute commands through its raw ADO.NET
+    /// resources, or mark rollback-only, but cannot start nested work or register callbacks.
+    /// Throwing also vetoes the commit.
+    /// </summary>
+    void RegisterBeforeCommit(
+        Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback);
 
     /// <summary>Registers a transaction-local callback invoked after confirmed commit.</summary>
     void RegisterAfterCommit(Func<TransactionIdentity, CancellationToken, ValueTask> callback);

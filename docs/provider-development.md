@@ -1,6 +1,6 @@
 # Developing a TxnFuse Database Provider Adapter
 
-This guide describes the public extension surface implemented in TxnFuse `1.0.0-rc.1`.
+This guide describes the public extension surface implemented in TxnFuse `1.0.0-rc.2`.
 It does not introduce or certify a provider adapter for a database beyond TxnFuse.Npgsql.
 
 ## Public package dependencies
@@ -187,9 +187,17 @@ ValueTask OnCompletionAsync(
     CancellationToken cancellationToken);
 ```
 
-Observers are trusted in-process callbacks. Before-commit callbacks prevent commit on failure.
-After-commit callbacks cannot change the already-confirmed database outcome. Callback and observer
-failures are collected in `TransactionResult.NotificationErrors`.
+Observers are trusted in-process callbacks. Before-commit callbacks receive
+`ITransactionPreparationContext`, which deliberately has no nested-operation or callback-
+registration methods. It exposes the active transaction and allows `MarkRollbackOnly` to veto
+commit; throwing also vetoes commit. After-commit callbacks cannot change the already-confirmed
+database outcome. Callback and observer failures are collected in
+`TransactionResult.NotificationErrors`.
+
+Completion observers receive the independent deadline from
+`TransactionOptions.NotificationTimeout`. When it expires, TxnFuse cancels the notification token,
+skips remaining observers, and stops awaiting without changing the authoritative database outcome.
+An observer that ignores its cancellation token may continue running in the background.
 
 ## Caller-owned transactions
 
@@ -202,6 +210,11 @@ Joining validates:
 
 The adapter must not rely on connection-string equality. It must not take ownership of or dispose
 caller resources.
+
+After successful `PrepareForExternalCommitAsync`, the external context is frozen: coordinated
+participant work is rejected. Repeating preparation is an idempotent no-op and callbacks are not
+run again. Reporting a committed outcome requires successful preparation; rollback and uncertain
+outcomes may be reported while active or prepared.
 
 ## Independent package validation
 
