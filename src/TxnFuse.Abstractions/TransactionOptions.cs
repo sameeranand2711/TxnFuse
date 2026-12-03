@@ -14,6 +14,13 @@ public sealed class TransactionOptions
     /// <summary>Maximum time allowed for best-effort rollback and resource cleanup.</summary>
     public TimeSpan CleanupTimeout { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Maximum time spent awaiting transaction completion observers. After expiry the coordinator
+    /// cancels the notification token, skips remaining observers, and stops awaiting even if an
+    /// observer ignores cancellation.
+    /// </summary>
+    public TimeSpan NotificationTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Whether provider savepoint operations are available when explicitly requested.</summary>
     public bool EnableSavepoints { get; set; } = true;
 
@@ -35,5 +42,10 @@ public sealed class TransactionOptions
             throw new ArgumentOutOfRangeException(nameof(CleanupTimeout));
         }
 
+        if (NotificationTimeout <= TimeSpan.Zero
+            || NotificationTimeout.TotalMilliseconds > uint.MaxValue - 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(NotificationTimeout));
+        }
     }
 }

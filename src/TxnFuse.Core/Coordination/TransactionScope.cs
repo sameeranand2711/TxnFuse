@@ -3,18 +3,30 @@ using System.Runtime.ExceptionServices;
 
 namespace TxnFuse.Core;
 
-internal sealed class TransactionScope : ITransactionScope, IExternalTransactionScope
+internal interface ITransactionContextLifecycle
+{
+    void EnterParticipantWork();
+    void ExitParticipantWork();
+}
+
+internal sealed class TransactionScope :
+    ITransactionScope,
+    IExternalTransactionScope,
+    ITransactionContextLifecycle
 {
     private enum Lifecycle
     {
         Active,
         Committing,
         RollingBack,
+        Prepared,
         Completed,
         Disposed
     }
 
-    internal sealed class TransactionContextView(TransactionScope scope) : ITransactionContext
+    internal sealed class TransactionContextView(TransactionScope scope) :
+        ITransactionContext,
+        ITransactionContextLifecycle
     {
         private int _activeChild;
 
@@ -39,7 +51,8 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             CancellationToken cancellationToken = default) =>
             ExecuteChildAsync(() => scope.ExecuteSavepointFromNestedContextAsync(operation, cancellationToken));
 
-        public void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
+        public void RegisterBeforeCommit(
+            Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback) =>
             scope.RegisterBeforeCommitFromNestedContext(callback);
 
         public void RegisterAfterCommit(Func<TransactionIdentity, CancellationToken, ValueTask> callback) =>
@@ -61,6 +74,28 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 Volatile.Write(ref _activeChild, 0);
             }
         }
+
+        void ITransactionContextLifecycle.EnterParticipantWork() =>
+            scope.EnterParticipantWork();
+
+        void ITransactionContextLifecycle.ExitParticipantWork() =>
+            scope.ExitParticipantWork();
+    }
+
+    private sealed class TransactionPreparationContextView(TransactionScope scope) :
+        ITransactionPreparationContext
+    {
+        public TransactionIdentity Identity => scope.Identity;
+        public TransactionOwnership ConnectionOwnership => scope.ConnectionOwnership;
+        public TransactionOwnership TransactionOwnership => scope.TransactionOwnership;
+        public DbConnection Connection => scope.Connection;
+        public DbTransaction Transaction => scope.Transaction;
+        public TransactionOutcome Outcome => scope.Outcome;
+        public bool IsRollbackOnly => scope.IsRollbackOnly;
+        public Exception? RollbackReason => scope.RollbackReason;
+
+        public void MarkRollbackOnly(Exception? reason = null) =>
+            scope.MarkRollbackOnlyDuringPreparation(reason);
     }
 
     private readonly DbConnection _connection;
@@ -70,7 +105,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
     private readonly TransactionOptions _options;
     private readonly ITransactionProvider _provider;
     private readonly IReadOnlyList<ITransactionObserver> _observers;
-    private readonly List<Func<ITransactionContext, CancellationToken, ValueTask>> _beforeCommit = [];
+    private readonly List<Func<ITransactionPreparationContext, CancellationToken, ValueTask>> _beforeCommit = [];
     private readonly List<Func<TransactionIdentity, CancellationToken, ValueTask>> _afterCommit = [];
     private readonly List<Exception> _notificationErrors = [];
     private readonly List<Exception> _cleanupErrors = [];
@@ -79,6 +114,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
     private int _rootChildOperation;
     private int _activeChildren;
     private Lifecycle _lifecycle = Lifecycle.Active;
+    private bool _beforeCommitCallbacksActive;
     private TransactionOutcome _outcome = TransactionOutcome.PendingOwnerCompletion;
     private Exception? _rollbackReason;
     private bool _rollbackOnly;
@@ -132,6 +168,30 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             _rollbackReason ??= reason;
         }
     }
+
+    private void MarkRollbackOnlyDuringPreparation(Exception? reason)
+    {
+        lock (_stateGate)
+        {
+            if (_lifecycle != Lifecycle.Committing || !_beforeCommitCallbacksActive)
+            {
+                throw new InvalidOperationException("Rollback-only can only be requested through an active preparation callback.");
+            }
+
+            _rollbackOnly = true;
+            _rollbackReason ??= reason;
+        }
+    }
+
+    internal void EnterParticipantWork() => EnterNestedOperation();
+
+    internal void ExitParticipantWork() => ExitNestedOperation();
+
+    void ITransactionContextLifecycle.EnterParticipantWork() =>
+        EnterParticipantWork();
+
+    void ITransactionContextLifecycle.ExitParticipantWork() =>
+        ExitParticipantWork();
 
     public async ValueTask<T> ExecuteJoinedAsync<T>(
         Func<ITransactionContext, CancellationToken, ValueTask<T>> operation,
@@ -284,15 +344,16 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         }
     }
 
-    public void RegisterBeforeCommit(Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
+    public void RegisterBeforeCommit(
+        Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback) =>
         RegisterBeforeCommitCore(callback, allowNestedContext: false);
 
     internal void RegisterBeforeCommitFromNestedContext(
-        Func<ITransactionContext, CancellationToken, ValueTask> callback) =>
+        Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback) =>
         RegisterBeforeCommitCore(callback, allowNestedContext: true);
 
     private void RegisterBeforeCommitCore(
-        Func<ITransactionContext, CancellationToken, ValueTask> callback,
+        Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback,
         bool allowNestedContext)
     {
         ArgumentNullException.ThrowIfNull(callback);
@@ -332,6 +393,41 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         }
     }
 
+    private async ValueTask RunBeforeCommitCallbacksAsync(CancellationToken cancellationToken)
+    {
+        foreach (ITransactionObserver observer in _observers)
+        {
+            await observer.BeforeCommitAsync(Identity, cancellationToken).ConfigureAwait(false);
+        }
+
+        lock (_stateGate)
+        {
+            _beforeCommitCallbacksActive = true;
+        }
+
+        try
+        {
+            var context = new TransactionPreparationContextView(this);
+            foreach (Func<ITransactionPreparationContext, CancellationToken, ValueTask> callback in _beforeCommit)
+            {
+                await callback(context, cancellationToken).ConfigureAwait(false);
+                if (_rollbackOnly)
+                {
+                    throw new InvalidOperationException(
+                        "A before-commit callback marked the transaction rollback-only.",
+                        _rollbackReason);
+                }
+            }
+        }
+        finally
+        {
+            lock (_stateGate)
+            {
+                _beforeCommitCallbacksActive = false;
+            }
+        }
+    }
+
     public async ValueTask CommitAsync(CancellationToken cancellationToken = default)
     {
         EnterFinalization();
@@ -356,21 +452,13 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             _lifecycle = Lifecycle.Committing;
             try
             {
-                foreach (ITransactionObserver observer in _observers)
-                {
-                    await observer.BeforeCommitAsync(Identity, cancellationToken).ConfigureAwait(false);
-                }
-
-                foreach (Func<ITransactionContext, CancellationToken, ValueTask> callback in _beforeCommit)
-                {
-                    await callback(this, cancellationToken).ConfigureAwait(false);
-                }
+                await RunBeforeCommitCallbacksAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
                 _failureStage = TransactionFailureStage.BeforeCommit;
                 _rollbackOnly = true;
-                _rollbackReason = exception;
+                _rollbackReason ??= exception;
                 _lifecycle = Lifecycle.Active;
                 throw;
             }
@@ -394,12 +482,12 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 _lifecycle = Lifecycle.Completed;
                 _rollbackOnly = true;
                 _rollbackReason = exception;
-                await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
+                await NotifyCompletionAsync().ConfigureAwait(false);
                 throw;
             }
 
             await NotifyCommittedAsync(cancellationToken).ConfigureAwait(false);
-            await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
+            await NotifyCompletionAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -412,7 +500,16 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         EnterFinalization();
         try
         {
-            EnsureActive();
+            lock (_stateGate)
+            {
+                if (_lifecycle == Lifecycle.Prepared)
+                {
+                    return;
+                }
+
+                EnsureActiveUnsafe();
+            }
+
             if (_ownsTransaction)
             {
                 throw new InvalidOperationException("The coordinator owns this transaction; call CommitAsync instead.");
@@ -433,28 +530,22 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             _lifecycle = Lifecycle.Committing;
             try
             {
-                foreach (ITransactionObserver observer in _observers)
-                {
-                    await observer.BeforeCommitAsync(Identity, cancellationToken).ConfigureAwait(false);
-                }
-
-                foreach (Func<ITransactionContext, CancellationToken, ValueTask> callback in _beforeCommit)
-                {
-                    await callback(this, cancellationToken).ConfigureAwait(false);
-                }
-
+                await RunBeforeCommitCallbacksAsync(cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
             }
             catch (Exception exception)
             {
                 _failureStage = TransactionFailureStage.BeforeCommit;
                 _rollbackOnly = true;
-                _rollbackReason = exception;
+                _rollbackReason ??= exception;
                 _lifecycle = Lifecycle.Active;
                 throw;
             }
 
-            _lifecycle = Lifecycle.Active;
+            lock (_stateGate)
+            {
+                _lifecycle = Lifecycle.Prepared;
+            }
         }
         finally
         {
@@ -474,12 +565,12 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         EnterFinalization();
         try
         {
-            EnsureActive();
             if (_ownsTransaction)
             {
                 throw new InvalidOperationException("The coordinator owns this transaction and cannot accept an external outcome.");
             }
 
+            EnsureExternalCompletionState(outcome);
             if (HasActiveChildren())
             {
                 throw new InvalidOperationException("Cannot report completion while nested work is still active.");
@@ -496,7 +587,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
                 await NotifyRolledBackAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            await NotifyCompletionAsync(cancellationToken).ConfigureAwait(false);
+            await NotifyCompletionAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -635,12 +726,12 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
             _outcome = TransactionOutcome.Uncertain;
             _lifecycle = Lifecycle.Completed;
             _cleanupErrors.Add(exception);
-            await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
+            await NotifyCompletionAsync().ConfigureAwait(false);
             throw;
         }
 
         await NotifyRolledBackAsync(cleanupToken).ConfigureAwait(false);
-        await NotifyCompletionAsync(CancellationToken.None).ConfigureAwait(false);
+        await NotifyCompletionAsync().ConfigureAwait(false);
     }
 
     private async ValueTask NotifyCommittedAsync(CancellationToken cancellationToken)
@@ -685,7 +776,7 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         }
     }
 
-    private async ValueTask NotifyCompletionAsync(CancellationToken cancellationToken)
+    private async ValueTask NotifyCompletionAsync()
     {
         if (_notificationsCompleted)
         {
@@ -693,11 +784,38 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         }
 
         _notificationsCompleted = true;
+        using var notificationTimeout = new CancellationTokenSource(_options.NotificationTimeout);
         foreach (ITransactionObserver observer in _observers)
         {
+            if (notificationTimeout.IsCancellationRequested)
+            {
+                _notificationErrors.Add(new TimeoutException(
+                    $"Transaction completion notifications exceeded {_options.NotificationTimeout}."));
+                break;
+            }
+
+            Task notification = Task.Run(
+                async () => await observer.OnCompletionAsync(
+                    Identity,
+                    _outcome,
+                    notificationTimeout.Token).ConfigureAwait(false),
+                CancellationToken.None);
+            _ = notification.ContinueWith(
+                static completed => _ = completed.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+
             try
             {
-                await observer.OnCompletionAsync(Identity, _outcome, cancellationToken).ConfigureAwait(false);
+                await notification.WaitAsync(notificationTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (notificationTimeout.IsCancellationRequested)
+            {
+                _notificationErrors.Add(new TimeoutException(
+                    $"Transaction completion notifications exceeded {_options.NotificationTimeout}.",
+                    exception));
+                break;
             }
             catch (Exception exception)
             {
@@ -732,6 +850,24 @@ internal sealed class TransactionScope : ITransactionScope, IExternalTransaction
         if (_lifecycle != Lifecycle.Active)
         {
             throw new InvalidOperationException($"Transaction context is not active (state: {_lifecycle}).");
+        }
+    }
+
+    private void EnsureExternalCompletionState(TransactionOutcome outcome)
+    {
+        lock (_stateGate)
+        {
+            if (_lifecycle is not (Lifecycle.Active or Lifecycle.Prepared))
+            {
+                throw new InvalidOperationException(
+                    $"External completion cannot be reported in state {_lifecycle}.");
+            }
+
+            if (outcome == TransactionOutcome.Committed && _lifecycle != Lifecycle.Prepared)
+            {
+                throw new InvalidOperationException(
+                    "PrepareForExternalCommitAsync must succeed before reporting an external commit.");
+            }
         }
     }
 

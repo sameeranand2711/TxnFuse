@@ -44,7 +44,7 @@ the standard participation mechanism.
 
 ## Package selection
 
-All packages target `net10.0`. The released `1.0.0-rc.1` package identifiers are:
+All packages target `net10.0`. The package candidate version for this branch is `1.0.0-rc.2`:
 
 | Package | Responsibility | Required dependencies | Consumption |
 | --- | --- | --- | --- |
@@ -58,9 +58,9 @@ All packages target `net10.0`. The released `1.0.0-rc.1` package identifiers are
 Install only what the application uses:
 
 ```powershell
-dotnet add package TxnFuse --version 1.0.0-rc.1
-dotnet add package TxnFuse.Npgsql --version 1.0.0-rc.1
-dotnet add package TxnFuse.EntityFrameworkCore --version 1.0.0-rc.1
+dotnet add package TxnFuse --version 1.0.0-rc.2
+dotnet add package TxnFuse.Npgsql --version 1.0.0-rc.2
+dotnet add package TxnFuse.EntityFrameworkCore --version 1.0.0-rc.2
 ```
 
 The convenience package has no runtime assembly and no dependency on Npgsql, EF Core, Dapper,
@@ -81,6 +81,7 @@ services.AddTxnFuse(options =>
     options.DefaultIsolationLevel = IsolationLevel.ReadCommitted;
     options.DefaultTimeout = TimeSpan.FromSeconds(30);
     options.CleanupTimeout = TimeSpan.FromSeconds(10);
+    options.NotificationTimeout = TimeSpan.FromSeconds(5);
 });
 ```
 
@@ -142,6 +143,10 @@ services.AddTxnFuseEntityFrameworkCore();
 
 Resolve `ITransactionExecutor` for normal delegate execution or `ITransactionCoordinator` for
 manual `BeginAsync`/`JoinAsync` operations.
+
+An `ITransactionExecutor` delegate receives a participant-only `ITransactionContext`, not the
+owner scope. It cannot commit, roll back, or dispose the coordinator-owned transaction through the
+TxnFuse API. Raw `DbConnection` and `DbTransaction` access remains a trusted boundary.
 
 ## Supported database providers
 
@@ -240,11 +245,11 @@ database:
 ```xml
 <ItemGroup>
   <PackageReference Include="TxnFuse.Abstractions"
-                    Version="1.0.0-rc.1" />
+                    Version="1.0.0-rc.2" />
   <PackageReference Include="TxnFuse.Core"
-                    Version="1.0.0-rc.1" />
+                    Version="1.0.0-rc.2" />
   <PackageReference Include="TxnFuse.DependencyInjection"
-                    Version="1.0.0-rc.1" />
+                    Version="1.0.0-rc.2" />
   <PackageReference Include="Npgsql"
                     Version="10.0.0" />
 </ItemGroup>
@@ -388,7 +393,15 @@ services.AddSingleton<ITransactionObserver, MyObserver>();
 
 Observers run as snapshot entries and receive only `TransactionIdentity`, cancellation, and known
 database outcome where applicable. Before-commit and before-rollback errors affect commit/rollback;
-after-commit notification errors are reported without changing the confirmed commit.
+after-commit notification errors are reported without changing the confirmed commit. A
+before-commit callback receives `ITransactionPreparationContext`: it may inspect the active
+transaction, issue commands through the raw ADO.NET resources, or veto the operation with
+`MarkRollbackOnly`; it cannot start nested work or register callbacks. Throwing also vetoes commit.
+
+`NotificationTimeout` gives completion observers an independent cancellation deadline. TxnFuse
+cancels the notification token, skips any remaining observers, and stops awaiting at that deadline.
+It records a timeout in `NotificationErrors` without changing the authoritative outcome. An observer
+that ignores its token may continue in the background.
 
 ### Savepoints
 
@@ -460,16 +473,20 @@ transaction but does not dispose the borrowed connection.
 `JoinAsync` validates exact connection identity, provider compatibility, and connection usability.
 Borrowed resources are never committed, rolled back, or disposed by TxnFuse. Participants use
 `ExecuteParticipantAsync`; rollback-only state is cooperative and does not roll back the caller's
-whole transaction.
+whole transaction. If a TxnFuse scope is passed to `ExecuteParticipantAsync`, its delegate receives
+the participant-only context rather than the owner scope.
 
 For an external owner:
 
 1. Call `PrepareForExternalCommitAsync` to run pre-commit callbacks.
-2. Ensure the transaction is not rollback-only.
+2. Successful preparation freezes coordinated work; repeating preparation is an idempotent no-op
+   and does not rerun callbacks.
 3. Perform the actual commit or rollback using the caller-owned provider transaction.
 4. Call `NotifyExternalCompletionAsync` with the outcome known to the owner.
 
-The external outcome is reported by the owner and is not independently verified. Raw
+Report a commit only after successful preparation. Rollback or uncertain outcomes may be reported
+without preparation. The external outcome is reported by the owner and is not independently
+verified. Raw
 `DbConnection` and `DbTransaction` access is a trusted interoperability boundary. TxnFuse cannot
 prevent consumer code from committing, disposing, or misusing those objects, and it does not make a
 shared connection thread-safe.

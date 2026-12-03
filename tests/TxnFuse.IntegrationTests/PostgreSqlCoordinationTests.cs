@@ -298,7 +298,7 @@ public sealed class PostgreSqlCoordinationTests
     }
 
     [Fact]
-    public async Task OverlappingNestedOperationsAndParentCompletionAreRejected()
+    public async Task OverlappingNestedOperationsAreRejectedForParticipants()
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(_connectionString);
         var coordinator = new TransactionCoordinator(
@@ -322,10 +322,9 @@ public sealed class PostgreSqlCoordinationTests
                 await childEntered.Task;
                 try
                 {
+                    Assert.False(context is ITransactionScope);
                     await Assert.ThrowsAsync<InvalidOperationException>(async () =>
                         await context.ExecuteJoinedAsync((_, _) => ValueTask.FromResult(2), cancellationToken));
-                    await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-                        await ((ITransactionScope)context).CommitAsync(cancellationToken));
                 }
                 finally
                 {

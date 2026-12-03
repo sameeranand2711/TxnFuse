@@ -17,6 +17,7 @@ public sealed class TransactionOptionsTests
 
         Assert.Equal(System.Data.IsolationLevel.ReadCommitted, options.DefaultIsolationLevel);
         Assert.Equal(TimeSpan.FromSeconds(30), options.DefaultTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(5), options.NotificationTimeout);
         Assert.False(new DefaultTransactionProvider().ClassifyFailure(
             new IOException("lost commit acknowledgement"),
             TransactionFailureStage.Commit) == TransactionFailureKind.DefinitiveNonCommit);
@@ -28,6 +29,14 @@ public sealed class TransactionOptionsTests
     public void InvalidTimeoutIsRejectedBeforeConnectionAcquisition(int seconds)
     {
         var options = new TransactionOptions { DefaultTimeout = TimeSpan.FromSeconds(seconds) };
+
+        Assert.Throws<ArgumentOutOfRangeException>(options.Validate);
+    }
+
+    [Fact]
+    public void NotificationTimeoutBeyondRuntimeTimerRangeIsRejected()
+    {
+        var options = new TransactionOptions { NotificationTimeout = TimeSpan.FromDays(50) };
 
         Assert.Throws<ArgumentOutOfRangeException>(options.Validate);
     }
@@ -90,6 +99,29 @@ public sealed class TransactionOptionsTests
         Assert.Equal(TransactionOutcome.Uncertain, result.DatabaseOutcome);
         Assert.Same(operationFailure, result.Exception);
         Assert.Equal([TransactionOutcome.Uncertain], observer.CompletionOutcomes);
+    }
+
+    [Fact]
+    public async Task CompletionObserverTimeoutDoesNotChangeUncertainOutcomeOrBlockResult()
+    {
+        var connection = new FakeConnection(
+            commitFailure: new IOException("commit acknowledgement lost"));
+        var observer = new NonCooperativeCompletionObserver();
+        var skippedObserver = new RecordingObserver();
+        var coordinator = new TransactionCoordinator(
+            new TransactionOptions { NotificationTimeout = TimeSpan.FromMilliseconds(50) },
+            observers: [observer, skippedObserver],
+            connectionFactory: new FakeConnectionFactory(connection));
+
+        TransactionResult<int> result = await coordinator.ExecuteAsync(
+            (_, _) => ValueTask.FromResult(TransactionDecision<int>.Success(1)));
+
+        Assert.Equal(TransactionOutcome.Uncertain, result.DatabaseOutcome);
+        Assert.IsType<IOException>(result.Exception);
+        Assert.Contains(result.NotificationErrors, error => error is TimeoutException);
+        Assert.True(observer.CompletionToken.IsCancellationRequested);
+        Assert.Empty(skippedObserver.CompletionOutcomes);
+        Assert.True(result.Elapsed < TimeSpan.FromSeconds(2));
     }
 
     [Theory]
@@ -162,6 +194,147 @@ public sealed class TransactionOptionsTests
         Assert.Equal(
             TransactionFailureStage.None.ToString(),
             stoppedActivity?.GetTagItem("txnfuse.failure.stage"));
+    }
+
+    [Fact]
+    public async Task ExecutorDelegateCannotFinalizeItsTransaction()
+    {
+        var connection = new FakeConnection();
+        var coordinator = new TransactionCoordinator(
+            new TransactionOptions(),
+            connectionFactory: new FakeConnectionFactory(connection));
+        var participantFailure = new InvalidOperationException("participant failure");
+
+        TransactionResult<int> result = await coordinator.ExecuteAsync<int>(
+            async (context, _) =>
+            {
+                Assert.False(context is ITransactionScope);
+                if (context is ITransactionScope owner)
+                {
+                    await owner.CommitAsync();
+                }
+
+                return TransactionDecision<int>.Failed(participantFailure);
+            });
+
+        Assert.Equal(TransactionOutcome.RolledBack, result.DatabaseOutcome);
+        Assert.Same(participantFailure, result.Exception);
+        Assert.Equal(0, connection.Transaction!.CommitAttempts);
+        Assert.Equal(1, connection.Transaction.RollbackAttempts);
+    }
+
+    [Fact]
+    public async Task ParticipantExecutorDoesNotExposeOwnerScopeAsContext()
+    {
+        var connection = new FakeConnection();
+        var coordinator = new TransactionCoordinator(
+            new TransactionOptions(),
+            connectionFactory: new FakeConnectionFactory(connection));
+        await using ITransactionScope owner = await coordinator.BeginAsync();
+
+        TransactionResult<int> result = await coordinator.ExecuteParticipantAsync(
+            owner,
+            (context, _) =>
+            {
+                Assert.False(context is ITransactionScope);
+                return ValueTask.FromResult(TransactionDecision<int>.Success(1));
+            });
+
+        Assert.Equal(TransactionOperationStatus.Succeeded, result.OperationStatus);
+        Assert.Equal(TransactionOutcome.PendingOwnerCompletion, result.DatabaseOutcome);
+        await owner.CommitAsync();
+        Assert.Equal(TransactionOutcome.Committed, owner.Outcome);
+        Assert.Equal(1, connection.Transaction!.CommitAttempts);
+    }
+
+    [Fact]
+    public async Task BeforeCommitCallbackCanVetoCommitThroughRestrictedContext()
+    {
+        var connection = new FakeConnection();
+        var coordinator = new TransactionCoordinator(
+            new TransactionOptions(),
+            connectionFactory: new FakeConnectionFactory(connection));
+        var reason = new InvalidOperationException("pre-commit validation failed");
+
+        TransactionResult<int> result = await coordinator.ExecuteAsync<int>(
+            (context, _) =>
+            {
+                context.RegisterBeforeCommit((preparation, _) =>
+                {
+                    Assert.False(preparation is ITransactionContext);
+                    preparation.MarkRollbackOnly(reason);
+                    return ValueTask.CompletedTask;
+                });
+                return ValueTask.FromResult(TransactionDecision<int>.Success(1));
+            });
+
+        Assert.Equal(TransactionOutcome.RolledBack, result.DatabaseOutcome);
+        Assert.Equal(1, connection.Transaction!.RollbackAttempts);
+    }
+
+    [Fact]
+    public async Task ExternalPreparationIsIdempotentAndRejectsFurtherCoordinatedWork()
+    {
+        var connection = new FakeConnection();
+        connection.Open();
+        using DbTransaction transaction = connection.BeginTransaction();
+        var coordinator = new TransactionCoordinator(new TransactionOptions());
+        await using IExternalTransactionScope context =
+            await coordinator.JoinAsync(connection, transaction);
+        int callbackCount = 0;
+        context.RegisterBeforeCommit((_, _) =>
+        {
+            callbackCount++;
+            return ValueTask.CompletedTask;
+        });
+
+        await context.PrepareForExternalCommitAsync();
+        await context.PrepareForExternalCommitAsync();
+
+        Assert.Equal(1, callbackCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await context.ExecuteJoinedAsync((_, _) => ValueTask.FromResult(1)));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await coordinator.ExecuteParticipantAsync(
+                context,
+                (_, _) => ValueTask.FromResult(TransactionDecision<int>.Success(1))));
+
+        await transaction.CommitAsync();
+        await context.NotifyExternalCompletionAsync(TransactionOutcome.Committed);
+        Assert.Equal(TransactionOutcome.Committed, context.Outcome);
+    }
+
+    [Fact]
+    public async Task ExternalPreparationRejectsActiveParticipants()
+    {
+        var connection = new FakeConnection();
+        connection.Open();
+        using DbTransaction transaction = connection.BeginTransaction();
+        var coordinator = new TransactionCoordinator(new TransactionOptions());
+        await using IExternalTransactionScope context =
+            await coordinator.JoinAsync(connection, transaction);
+        var participantEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseParticipant = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<TransactionResult<int>> participant = coordinator.ExecuteParticipantAsync(
+            context,
+            async (_, _) =>
+            {
+                participantEntered.SetResult();
+                await releaseParticipant.Task;
+                return TransactionDecision<int>.Success(1);
+            }).AsTask();
+
+        await participantEntered.Task;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await context.PrepareForExternalCommitAsync());
+        releaseParticipant.SetResult();
+        TransactionResult<int> result = await participant;
+
+        Assert.Equal(TransactionOperationStatus.Succeeded, result.OperationStatus);
+        await context.PrepareForExternalCommitAsync();
+        await transaction.CommitAsync();
+        await context.NotifyExternalCompletionAsync(TransactionOutcome.Committed);
     }
 
     [Fact]
@@ -250,6 +423,35 @@ public sealed class TransactionOptionsTests
         }
     }
 
+    private sealed class NonCooperativeCompletionObserver : ITransactionObserver
+    {
+        private readonly TaskCompletionSource _neverCompletes =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public CancellationToken CompletionToken { get; private set; }
+
+        public ValueTask BeforeCommitAsync(TransactionIdentity identity, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask AfterCommitAsync(TransactionIdentity identity, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask BeforeRollbackAsync(TransactionIdentity identity, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask AfterRollbackAsync(TransactionIdentity identity, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnCompletionAsync(
+            TransactionIdentity identity,
+            TransactionOutcome outcome,
+            CancellationToken cancellationToken)
+        {
+            CompletionToken = cancellationToken;
+            return new ValueTask(_neverCompletes.Task);
+        }
+    }
+
     public enum ConnectionFailurePhase
     {
         None,
@@ -312,6 +514,7 @@ public sealed class TransactionOptionsTests
         Exception? rollbackFailure) : DbTransaction
     {
         public int CommitAttempts { get; private set; }
+        public int RollbackAttempts { get; private set; }
         public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
         protected override DbConnection DbConnection => connection;
         public override void Commit()
@@ -332,6 +535,7 @@ public sealed class TransactionOptionsTests
 
         public override void Rollback()
         {
+            RollbackAttempts++;
             if (rollbackFailure is not null)
             {
                 throw rollbackFailure;

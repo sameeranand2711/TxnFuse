@@ -30,13 +30,13 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     }
 
     /// <inheritdoc />
-    public ValueTask<ITransactionScope> BeginAsync(
+    public async ValueTask<ITransactionScope> BeginAsync(
         IsolationLevel? isolationLevel = null,
         string? correlationId = null,
         CancellationToken cancellationToken = default) =>
-        BeginOwnedAsync(isolationLevel, CreateIdentity(correlationId), cancellationToken);
+        await BeginOwnedAsync(isolationLevel, CreateIdentity(correlationId), cancellationToken).ConfigureAwait(false);
 
-    private async ValueTask<ITransactionScope> BeginOwnedAsync(
+    private async ValueTask<TransactionScope> BeginOwnedAsync(
         IsolationLevel? isolationLevel,
         TransactionIdentity identity,
         CancellationToken cancellationToken,
@@ -213,7 +213,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
         activity?.SetTag("txnfuse.transaction.id", identity.LogicalId);
         activity?.SetTag("txnfuse.attempt.id", identity.AttemptId);
         activity?.SetTag("txnfuse.provider", identity.Provider);
-        ITransactionScope? scope = null;
+        TransactionScope? scope = null;
         T? value = default;
         Exception? failure = null;
         TransactionFailureStage stage = TransactionFailureStage.None;
@@ -239,7 +239,8 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
             identity = scope.Identity;
             activity?.SetTag("txnfuse.attempt.id", identity.AttemptId);
             stage = TransactionFailureStage.ParticipantExecution;
-            TransactionDecision<T> decision = await operation(scope, operationToken).ConfigureAwait(false)
+            var participantContext = new TransactionScope.TransactionContextView(scope);
+            TransactionDecision<T> decision = await operation(participantContext, operationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The operation returned a null transaction decision.");
             if (!decision.IsSuccess)
             {
@@ -424,51 +425,63 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(operation);
-        long start = Stopwatch.GetTimestamp();
-        T? value = default;
-        Exception? failure = null;
-        TransactionOperationStatus status = TransactionOperationStatus.Succeeded;
+        ITransactionContext participantContext = context is TransactionScope scope
+            ? new TransactionScope.TransactionContextView(scope)
+            : context;
+        ITransactionContextLifecycle? lifecycle = participantContext as ITransactionContextLifecycle;
+        lifecycle?.EnterParticipantWork();
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            TransactionDecision<T> decision = await operation(context, cancellationToken).ConfigureAwait(false)
-                ?? throw new InvalidOperationException("The operation returned a null transaction decision.");
-            if (decision.IsSuccess)
+            long start = Stopwatch.GetTimestamp();
+            T? value = default;
+            Exception? failure = null;
+            TransactionOperationStatus status = TransactionOperationStatus.Succeeded;
+            try
             {
-                value = decision.Value;
+                cancellationToken.ThrowIfCancellationRequested();
+                TransactionDecision<T> decision = await operation(participantContext, cancellationToken).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The operation returned a null transaction decision.");
+                if (decision.IsSuccess)
+                {
+                    value = decision.Value;
+                }
+                else
+                {
+                    failure = decision.Failure;
+                    status = TransactionOperationStatus.Failed;
+                    participantContext.MarkRollbackOnly(failure);
+                }
             }
-            else
+            catch (OperationCanceledException exception)
             {
-                failure = decision.Failure;
+                failure = exception;
+                status = TransactionOperationStatus.Cancelled;
+                participantContext.MarkRollbackOnly(exception);
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
                 status = TransactionOperationStatus.Failed;
-                context.MarkRollbackOnly(failure);
+                participantContext.MarkRollbackOnly(exception);
             }
-        }
-        catch (OperationCanceledException exception)
-        {
-            failure = exception;
-            status = TransactionOperationStatus.Cancelled;
-            context.MarkRollbackOnly(exception);
-        }
-        catch (Exception exception)
-        {
-            failure = exception;
-            status = TransactionOperationStatus.Failed;
-            context.MarkRollbackOnly(exception);
-        }
 
-        return new TransactionResult<T>(
-            context.Identity,
-            status,
-            context.Outcome,
-            value,
-            failure,
-            failure is null ? TransactionFailureStage.None : TransactionFailureStage.ParticipantExecution,
-            failure is null ? TransactionFailureKind.Unknown : _provider.ClassifyFailure(failure, TransactionFailureStage.ParticipantExecution),
-            context.IsRollbackOnly,
-            Stopwatch.GetElapsedTime(start),
-            [],
-            []);
+            return new TransactionResult<T>(
+                participantContext.Identity,
+                status,
+                participantContext.Outcome,
+                value,
+                failure,
+                failure is null ? TransactionFailureStage.None : TransactionFailureStage.ParticipantExecution,
+                failure is null ? TransactionFailureKind.Unknown : _provider.ClassifyFailure(failure, TransactionFailureStage.ParticipantExecution),
+                participantContext.IsRollbackOnly,
+                Stopwatch.GetElapsedTime(start),
+                [],
+                []);
+        }
+        finally
+        {
+            lifecycle?.ExitParticipantWork();
+        }
     }
 
     private TransactionIdentity CreateIdentity(string? correlationId) =>
