@@ -1,4 +1,6 @@
-namespace TxnFuse;
+using TxnFuse.Abstractions.Models;
+using TxnFuse.Abstractions.Options;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Executes a typed delegate within a coordinator-owned transaction.</summary>
 public interface ITransactionExecutor

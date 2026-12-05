@@ -1,4 +1,5 @@
-namespace TxnFuse;
+using TxnFuse.Abstractions.Enums;
+namespace TxnFuse.Abstractions.Models;
 
 /// <summary>Reports application status and authoritative database outcome separately.</summary>
 public sealed record TransactionResult<T>(

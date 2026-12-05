@@ -73,7 +73,6 @@ DependencyInjection dependencies shown above.
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
-using TxnFuse;
 using TxnFuse.DependencyInjection;
 
 services.AddTxnFuse(options =>
@@ -256,11 +255,12 @@ database:
 ```
 
 ```csharp
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
 using System.Data.Common;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
-using TxnFuse;
 using TxnFuse.Core;
 
 public sealed class SampleNpgsqlConnectionFactory(NpgsqlDataSource dataSource)

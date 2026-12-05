@@ -1,6 +1,8 @@
 using System.Data.Common;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Models;
 
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Participant capability for explicit use of the current authoritative transaction.</summary>
 public interface ITransactionContext

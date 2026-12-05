@@ -1,4 +1,4 @@
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Models;
 
 /// <summary>A delegate's explicit success or failure, without reserving an ordinary T value as failure.</summary>
 public sealed class TransactionDecision<T>

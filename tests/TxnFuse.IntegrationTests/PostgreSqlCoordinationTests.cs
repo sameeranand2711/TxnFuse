@@ -9,6 +9,10 @@ using TxnFuse.DependencyInjection;
 using TxnFuse.EntityFrameworkCore;
 using TxnFuse.Npgsql;
 using TxnFuse.Npgsql.Extensions;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
+using TxnFuse.Abstractions.Models;
+using TxnFuse.Abstractions.Options;
 
 namespace TxnFuse.IntegrationTests;
 

@@ -1,6 +1,8 @@
 using System.Data.Common;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Models;
 
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>
 /// Restricted transaction view provided to before-commit callbacks. Callbacks may inspect the

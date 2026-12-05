@@ -1,4 +1,5 @@
-namespace TxnFuse;
+using TxnFuse.Abstractions.Enums;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Owner capability; unlike participant contexts, this capability can finalize the transaction.</summary>
 public interface ITransactionScope : ITransactionContext, IAsyncDisposable
