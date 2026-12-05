@@ -2,6 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 using TxnFuse.Core;
+using TxnFuse.Abstractions.Defaults;
+using TxnFuse.Abstractions.Interfaces;
+using TxnFuse.Abstractions.Options;
 
 namespace TxnFuse.Npgsql.Extensions;
 

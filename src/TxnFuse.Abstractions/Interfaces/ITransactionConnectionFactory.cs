@@ -1,6 +1,6 @@
 using System.Data.Common;
 
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Acquires a new connection for a coordinator-owned transaction.</summary>
 public interface ITransactionConnectionFactory

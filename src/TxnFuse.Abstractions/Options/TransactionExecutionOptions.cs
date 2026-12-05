@@ -1,4 +1,4 @@
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Options;
 
 /// <summary>Per-call replay authorization for the entire transaction delegate.</summary>
 public sealed class TransactionExecutionOptions

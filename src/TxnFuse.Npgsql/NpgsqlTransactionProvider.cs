@@ -1,5 +1,7 @@
 using System.Data.Common;
 using Npgsql;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
 
 namespace TxnFuse.Npgsql;
 

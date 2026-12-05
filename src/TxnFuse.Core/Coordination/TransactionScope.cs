@@ -1,5 +1,9 @@
 using System.Data.Common;
 using System.Runtime.ExceptionServices;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
+using TxnFuse.Abstractions.Models;
+using TxnFuse.Abstractions.Options;
 
 namespace TxnFuse.Core;
 

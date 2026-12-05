@@ -1,4 +1,4 @@
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Models;
 
 /// <summary>Correlates a logical operation and one physical database transaction attempt.</summary>
 public sealed record TransactionIdentity(

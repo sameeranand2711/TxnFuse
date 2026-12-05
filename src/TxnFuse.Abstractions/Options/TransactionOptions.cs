@@ -1,6 +1,6 @@
 using System.Data;
 
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Options;
 
 /// <summary>Configuration for one transaction coordination operation.</summary>
 public sealed class TransactionOptions

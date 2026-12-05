@@ -1,4 +1,5 @@
-namespace TxnFuse;
+using TxnFuse.Abstractions.Enums;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Owner-cooperation capability for a transaction started outside TxnFuse.</summary>
 public interface IExternalTransactionScope : ITransactionContext, IAsyncDisposable

@@ -5,6 +5,11 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using TxnFuse.Core;
 using TxnFuse.DependencyInjection;
+using TxnFuse.Abstractions.Defaults;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
+using TxnFuse.Abstractions.Models;
+using TxnFuse.Abstractions.Options;
 
 namespace TxnFuse.Tests;
 

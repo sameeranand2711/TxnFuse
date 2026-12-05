@@ -1,6 +1,11 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
+using TxnFuse.Abstractions.Defaults;
+using TxnFuse.Abstractions.Enums;
+using TxnFuse.Abstractions.Interfaces;
+using TxnFuse.Abstractions.Models;
+using TxnFuse.Abstractions.Options;
 
 namespace TxnFuse.Core;
 

@@ -1,6 +1,7 @@
 using System.Data.Common;
+using TxnFuse.Abstractions.Enums;
 
-namespace TxnFuse;
+namespace TxnFuse.Abstractions.Interfaces;
 
 /// <summary>Provider-specific capabilities required by transaction coordination.</summary>
 public interface ITransactionProvider
@@ -16,22 +17,4 @@ public interface ITransactionProvider
 
     /// <summary>Classifies a provider exception conservatively.</summary>
     TransactionFailureKind ClassifyFailure(Exception exception, TransactionFailureStage stage);
-}
-
-/// <summary>Default provider-neutral classification with conservative commit handling.</summary>
-public sealed class DefaultTransactionProvider : ITransactionProvider
-{
-    /// <inheritdoc />
-    public string Name => "ado.net";
-
-    /// <inheritdoc />
-    public bool SupportsSavepoints(DbTransaction transaction) => transaction.SupportsSavepoints;
-
-    /// <inheritdoc />
-    public TransactionFailureKind ClassifyFailure(Exception exception, TransactionFailureStage stage) =>
-        stage == TransactionFailureStage.Commit
-            ? TransactionFailureKind.Unknown
-            : exception is TimeoutException
-                ? TransactionFailureKind.Transient
-                : TransactionFailureKind.Unknown;
 }
