@@ -474,6 +474,50 @@ public sealed class TransactionOptionsTests
                     .UseProvider(new StageRecordingProvider())
                     .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection())),
                 isDefault: true));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddTxnFuseConfiguration(
+                " orders ",
+                builder => builder
+                    .UseProvider(new StageRecordingProvider())
+                    .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection()))));
+    }
+
+    [Fact]
+    public async Task NamedConfigurationWithoutFactorySupportsCallerOwnedResources()
+    {
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "caller-owned",
+            builder => builder.UseProvider(new StageRecordingProvider()));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        ITransactionCoordinator coordinator =
+            provider.GetRequiredKeyedService<ITransactionCoordinator>("caller-owned");
+
+        var connection = new FakeConnection();
+        await connection.OpenAsync(CancellationToken.None);
+        await using (ITransactionScope scope = await coordinator.BeginAsync(connection))
+        {
+            Assert.Equal(TransactionOwnership.Caller, scope.ConnectionOwnership);
+            await scope.CommitAsync();
+        }
+
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+
+        var joinedConnection = new FakeConnection();
+        await joinedConnection.OpenAsync(CancellationToken.None);
+        await using FakeTransaction transaction =
+            (FakeTransaction)await joinedConnection.BeginTransactionAsync();
+        await using IExternalTransactionScope externalScope =
+            await coordinator.JoinAsync(joinedConnection, transaction);
+        Assert.Same(joinedConnection, externalScope.Connection);
+        Assert.Same(transaction, externalScope.Transaction);
+        await externalScope.PrepareForExternalCommitAsync();
+        await transaction.CommitAsync();
+        await externalScope.NotifyExternalCompletionAsync(TransactionOutcome.Committed);
+        Assert.Equal(TransactionOutcome.Committed, externalScope.Outcome);
+        Assert.Equal(System.Data.ConnectionState.Open, joinedConnection.State);
     }
 
     [Fact]

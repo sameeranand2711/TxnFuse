@@ -56,6 +56,7 @@ public static class ServiceCollectionExtensions
         }
 
         ArgumentNullException.ThrowIfNull(configure);
+        key = key.Trim();
         var builder = new TransactionConfigurationBuilder(key);
         configure(builder);
         builder.Options.Validate();
@@ -161,11 +162,9 @@ public static class ServiceCollectionExtensions
                     ?? provider.GetService<ITransactionProvider>()
                     ?? throw new InvalidOperationException(
                         $"Transaction configuration '{identity}' has no ITransactionProvider.");
-                ITransactionConnectionFactory connectionFactory =
+                ITransactionConnectionFactory? connectionFactory =
                     provider.GetKeyedService<ITransactionConnectionFactory>(key)
-                    ?? provider.GetService<ITransactionConnectionFactory>()
-                    ?? throw new InvalidOperationException(
-                        $"Transaction configuration '{identity}' has no ITransactionConnectionFactory.");
+                    ?? provider.GetService<ITransactionConnectionFactory>();
                 ITransactionRetryPolicy retryPolicy =
                     provider.GetKeyedService<ITransactionRetryPolicy>(key)
                     ?? provider.GetService<ITransactionRetryPolicy>()

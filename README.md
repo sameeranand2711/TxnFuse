@@ -147,7 +147,12 @@ services.AddTxnFuseConfiguration<MyDatabase>(
 
 Duplicate keys, multiple explicit defaults and unknown identities are rejected clearly. If no
 named default exists, legacy unkeyed registration remains available; the dynamic default resolver
-does not infer a default from registration order.
+does not infer a default from registration order. String configuration keys are trimmed before
+registration, keyed resolution and duplicate detection; whitespace-only keys are invalid.
+
+A connection factory is optional for named configurations that only use caller-supplied open
+connections or join caller-owned transactions. Factory-owned `BeginAsync()` and delegate execution
+fail clearly if no factory is configured.
 
 Separate named configurations coordinate independent local transactions only. They do not create
 cross-database atomicity or distributed commit semantics. A transaction participating operation
