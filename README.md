@@ -44,7 +44,7 @@ the standard participation mechanism.
 
 ## Package selection
 
-All packages target `net10.0`. The package candidate version for this branch is `1.0.0-rc.2`:
+All packages target `net10.0`. The package candidate version for this branch is `1.0.0-rc.3`:
 
 | Package | Responsibility | Required dependencies | Consumption |
 | --- | --- | --- | --- |
@@ -58,9 +58,9 @@ All packages target `net10.0`. The package candidate version for this branch is 
 Install only what the application uses:
 
 ```powershell
-dotnet add package TxnFuse --version 1.0.0-rc.2
-dotnet add package TxnFuse.Npgsql --version 1.0.0-rc.2
-dotnet add package TxnFuse.EntityFrameworkCore --version 1.0.0-rc.2
+dotnet add package TxnFuse --version 1.0.0-rc.3
+dotnet add package TxnFuse.Npgsql --version 1.0.0-rc.3
+dotnet add package TxnFuse.EntityFrameworkCore --version 1.0.0-rc.3
 ```
 
 The convenience package has no runtime assembly and no dependency on Npgsql, EF Core, Dapper,
@@ -68,6 +68,96 @@ OperationGuard, DbRouter, or TransactionalMessaging. It includes only the Abstra
 DependencyInjection dependencies shown above.
 
 ## Installation and dependency injection
+
+### Multiple named and strongly typed configurations
+
+One application host can register independent transaction configurations. String keys and strongly
+typed keys may coexist, and only an explicitly designated configuration becomes the default
+unkeyed consumption target.
+
+```csharp
+public sealed class OrdersDatabase;
+public sealed class InventoryDatabase;
+
+NpgsqlDataSource orders = NpgsqlDataSource.Create(ordersConnectionString);
+NpgsqlDataSource inventory = NpgsqlDataSource.Create(inventoryConnectionString);
+
+services.AddTxnFuseNpgsql(
+    "orders",
+    orders,
+    options => options.DefaultTimeout = TimeSpan.FromSeconds(20),
+    isDefault: true);
+
+services.AddTxnFuseNpgsql<InventoryDatabase>(
+    inventory,
+    options => options.DefaultTimeout = TimeSpan.FromSeconds(45));
+```
+
+Native Microsoft keyed DI consumes a named coordinator or executor:
+
+```csharp
+ITransactionExecutor orders = serviceProvider
+    .GetRequiredKeyedService<ITransactionExecutor>("orders");
+
+[FromKeyedServices(typeof(InventoryDatabase))]
+ITransactionCoordinator inventoryCoordinator
+```
+
+The strongly typed key for `TDatabase` is `typeof(TDatabase)`. Dynamic consumption can use the
+small TxnFuse resolver abstraction:
+
+```csharp
+ITransactionCoordinatorResolver resolver =
+    serviceProvider.GetRequiredService<ITransactionCoordinatorResolver>();
+
+ITransactionCoordinator orders = resolver.GetCoordinator("orders");
+ITransactionCoordinator inventory = resolver.GetCoordinator<InventoryDatabase>();
+ITransactionCoordinator defaultCoordinator = resolver.GetDefaultCoordinator();
+ITransactionExecutor defaultExecutor = resolver.GetDefaultExecutor();
+```
+
+Named registrations use copied `TransactionOptions` values, so isolation, timeout, savepoints,
+observers and retry defaults do not unintentionally leak between configurations. The
+`TransactionExecutionOptions` passed to `ExecuteWithRetryAsync` can also vary by call; a
+configuration may set `options.DefaultExecutionOptions`.
+
+Custom providers and factories can be composed independently:
+
+```csharp
+services.AddTxnFuseConfiguration(
+    "audit",
+    builder => builder
+        .UseProvider(new MyTransactionProvider())
+        .UseConnectionFactory(new MyConnectionFactory())
+        .UseRetryPolicy(new MyRetryPolicy())
+        .AddObserver(new MyTransactionObserver())
+        .Configure(options =>
+        {
+            options.DefaultIsolationLevel = IsolationLevel.Serializable;
+            options.DefaultTimeout = TimeSpan.FromSeconds(10);
+        }));
+
+// Provider/factory implementation types can also be activated by DI:
+services.AddTxnFuseConfiguration<MyDatabase>(
+    builder => builder
+        .UseProvider<MyProvider>()
+        .UseConnectionFactory<MyConnectionFactory>()
+        .UseRetryPolicy<MyRetryPolicy>());
+```
+
+Duplicate keys, multiple explicit defaults and unknown identities are rejected clearly. If no
+named default exists, legacy unkeyed registration remains available; the dynamic default resolver
+does not infer a default from registration order. String configuration keys are trimmed before
+registration, keyed resolution and duplicate detection; whitespace-only keys are invalid.
+
+A connection factory is optional for named configurations that only use caller-supplied open
+connections or join caller-owned transactions. Factory-owned `BeginAsync()` and delegate execution
+fail clearly if no factory is configured.
+
+Separate named configurations coordinate independent local transactions only. They do not create
+cross-database atomicity or distributed commit semantics. A transaction participating operation
+must use the actual connection and transaction and cannot be reused across incompatible
+configuration identities.
 
 ### Core registration
 
@@ -244,11 +334,11 @@ database:
 ```xml
 <ItemGroup>
   <PackageReference Include="TxnFuse.Abstractions"
-                    Version="1.0.0-rc.2" />
+                    Version="1.0.0-rc.3" />
   <PackageReference Include="TxnFuse.Core"
-                    Version="1.0.0-rc.2" />
+                    Version="1.0.0-rc.3" />
   <PackageReference Include="TxnFuse.DependencyInjection"
-                    Version="1.0.0-rc.2" />
+                    Version="1.0.0-rc.3" />
   <PackageReference Include="Npgsql"
                     Version="10.0.0" />
 </ItemGroup>

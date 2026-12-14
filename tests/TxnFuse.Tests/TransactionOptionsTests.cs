@@ -369,6 +369,205 @@ public sealed class TransactionOptionsTests
             provider.GetRequiredService<TransactionOptions>().DefaultTimeout);
     }
 
+    [Fact]
+    public void NamedConfigurationsResolveIndependentlyWithTypedAndStringKeys()
+    {
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "orders",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection()))
+                .Configure(options => options.DefaultTimeout = TimeSpan.FromSeconds(11)),
+            isDefault: true);
+        services.AddTxnFuseConfiguration<InventoryDatabase>(
+            builder => builder
+                .UseProvider(new TransientCommitFailureProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection()))
+                .Configure(options => options.DefaultTimeout = TimeSpan.FromSeconds(23)));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+
+        ITransactionCoordinator orders = provider.GetRequiredKeyedService<ITransactionCoordinator>("orders");
+        ITransactionCoordinator inventory =
+            provider.GetRequiredKeyedService<ITransactionCoordinator>(typeof(InventoryDatabase));
+        ITransactionCoordinator defaultCoordinator =
+            provider.GetRequiredService<ITransactionCoordinator>();
+        var resolver = provider.GetRequiredService<ITransactionCoordinatorResolver>();
+
+        Assert.Same(orders, defaultCoordinator);
+        Assert.NotSame(orders, inventory);
+        Assert.Same(orders, resolver.GetCoordinator("orders"));
+        Assert.Same(inventory, resolver.GetCoordinator<InventoryDatabase>());
+        Assert.Equal(
+            TimeSpan.FromSeconds(11),
+            provider.GetRequiredKeyedService<TransactionOptions>("orders").DefaultTimeout);
+        Assert.Equal(
+            TimeSpan.FromSeconds(23),
+            provider.GetRequiredKeyedService<TransactionOptions>(typeof(InventoryDatabase)).DefaultTimeout);
+    }
+
+    [Fact]
+    public async Task NamedConfigurationsKeepExecutionStateIndependentAndConcurrent()
+    {
+        var firstConnection = new FakeConnection();
+        var secondConnection = new FakeConnection();
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "first",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(firstConnection)));
+        services.AddTxnFuseConfiguration(
+            "second",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(secondConnection)));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        var first = provider.GetRequiredKeyedService<ITransactionExecutor>("first");
+        var second = provider.GetRequiredKeyedService<ITransactionExecutor>("second");
+
+        Task<TransactionResult<int>> firstTask = first.ExecuteAsync(
+            async (_, cancellationToken) =>
+            {
+                await Task.Delay(20, cancellationToken);
+                return TransactionDecision<int>.Success(1);
+            }).AsTask();
+        Task<TransactionResult<int>> secondTask = second.ExecuteAsync(
+            (_, _) => ValueTask.FromResult(TransactionDecision<int>.Success(2))).AsTask();
+
+        TransactionResult<int>[] results = await Task.WhenAll(firstTask, secondTask);
+
+        Assert.Equal(1, results[0].Value);
+        Assert.Equal(2, results[1].Value);
+        Assert.True(results[0].IsCommitted);
+        Assert.True(results[1].IsCommitted);
+        Assert.Equal("first", results[0].Identity.ConfigurationKey);
+        Assert.Equal("second", results[1].Identity.ConfigurationKey);
+        Assert.Equal(1, firstConnection.Transaction!.CommitAttempts);
+        Assert.Equal(1, secondConnection.Transaction!.CommitAttempts);
+    }
+
+    [Fact]
+    public void DuplicateAndConflictingDefaultRegistrationsAreRejected()
+    {
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "orders",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection())),
+            isDefault: true);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddTxnFuseConfiguration(
+                "orders",
+                builder => builder
+                    .UseProvider(new StageRecordingProvider())
+                    .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection()))));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddTxnFuseConfiguration(
+                "inventory",
+                builder => builder
+                    .UseProvider(new StageRecordingProvider())
+                    .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection())),
+                isDefault: true));
+
+        Assert.Throws<InvalidOperationException>(() =>
+            services.AddTxnFuseConfiguration(
+                " orders ",
+                builder => builder
+                    .UseProvider(new StageRecordingProvider())
+                    .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection()))));
+    }
+
+    [Fact]
+    public async Task NamedConfigurationWithoutFactorySupportsCallerOwnedResources()
+    {
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "caller-owned",
+            builder => builder.UseProvider(new StageRecordingProvider()));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        ITransactionCoordinator coordinator =
+            provider.GetRequiredKeyedService<ITransactionCoordinator>("caller-owned");
+
+        var connection = new FakeConnection();
+        await connection.OpenAsync(CancellationToken.None);
+        await using (ITransactionScope scope = await coordinator.BeginAsync(connection))
+        {
+            Assert.Equal(TransactionOwnership.Caller, scope.ConnectionOwnership);
+            await scope.CommitAsync();
+        }
+
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+
+        var joinedConnection = new FakeConnection();
+        await joinedConnection.OpenAsync(CancellationToken.None);
+        await using FakeTransaction transaction =
+            (FakeTransaction)await joinedConnection.BeginTransactionAsync();
+        await using IExternalTransactionScope externalScope =
+            await coordinator.JoinAsync(joinedConnection, transaction);
+        Assert.Same(joinedConnection, externalScope.Connection);
+        Assert.Same(transaction, externalScope.Transaction);
+        await externalScope.PrepareForExternalCommitAsync();
+        await transaction.CommitAsync();
+        await externalScope.NotifyExternalCompletionAsync(TransactionOutcome.Committed);
+        Assert.Equal(TransactionOutcome.Committed, externalScope.Outcome);
+        Assert.Equal(System.Data.ConnectionState.Open, joinedConnection.State);
+    }
+
+    [Fact]
+    public async Task ParticipantCallsCannotCrossConfigurationBoundaries()
+    {
+        var firstConnection = new FakeConnection();
+        var secondConnection = new FakeConnection();
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "first",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(firstConnection)));
+        services.AddTxnFuseConfiguration(
+            "second",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(secondConnection)));
+
+        using ServiceProvider provider = services.BuildServiceProvider();
+        var first = provider.GetRequiredKeyedService<ITransactionCoordinator>("first");
+        var second = provider.GetRequiredKeyedService<ITransactionExecutor>("second");
+        await using ITransactionScope scope = await first.BeginAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            second.ExecuteParticipantAsync(
+                scope,
+                (_, _) => ValueTask.FromResult(TransactionDecision<int>.Success(1))).AsTask());
+    }
+
+    [Fact]
+    public void UnknownAndUnavailableDefaultConfigurationsFailClearly()
+    {
+        var services = new ServiceCollection();
+        services.AddTxnFuseConfiguration(
+            "orders",
+            builder => builder
+                .UseProvider(new StageRecordingProvider())
+                .UseConnectionFactory(new FakeConnectionFactory(new FakeConnection())));
+        using ServiceProvider provider = services.BuildServiceProvider();
+        var resolver = provider.GetRequiredService<ITransactionCoordinatorResolver>();
+
+        Assert.Throws<InvalidOperationException>(() => resolver.GetCoordinator("missing"));
+        Assert.Throws<InvalidOperationException>(() => resolver.GetDefaultCoordinator());
+    }
+
+    private sealed class InventoryDatabase
+    {
+    }
+
     private sealed class FakeConnectionFactory(
         DbConnection? connection = null,
         Exception? failure = null) : ITransactionConnectionFactory

@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Data;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -20,6 +21,10 @@ public sealed class PostgreSqlCoordinationTests
 {
     private readonly string _connectionString =
         Environment.GetEnvironmentVariable("TXNFUSE_TEST_CONNECTION_STRING")
+        ?? throw new InvalidOperationException("Set TXNFUSE_TEST_CONNECTION_STRING to an isolated test database.");
+    private readonly string _secondaryConnectionString =
+        Environment.GetEnvironmentVariable("TXNFUSE_TEST_CONNECTION_STRING_SECONDARY")
+        ?? Environment.GetEnvironmentVariable("TXNFUSE_TEST_CONNECTION_STRING")
         ?? throw new InvalidOperationException("Set TXNFUSE_TEST_CONNECTION_STRING to an isolated test database.");
 
     [Fact]
@@ -365,6 +370,101 @@ public sealed class PostgreSqlCoordinationTests
         Assert.True(result.IsCommitted, result.Exception?.ToString());
         Assert.Equal(1, await CountAsync(dataSource, id));
         Assert.Equal(TimeSpan.FromSeconds(9), provider.GetRequiredService<TransactionOptions>().DefaultTimeout);
+    }
+
+    [Fact]
+    public async Task NamedNpgsqlConfigurationsCommitRollbackAndParticipateIndependently()
+    {
+        await using NpgsqlDataSource primary = NpgsqlDataSource.Create(_connectionString);
+        await using NpgsqlDataSource secondary = NpgsqlDataSource.Create(_secondaryConnectionString);
+        await CreateTableAsync(primary);
+        await CreateTableAsync(secondary);
+
+        var services = new ServiceCollection();
+        services.AddTxnFuseNpgsql(
+            "primary",
+            primary,
+            options => options.DefaultTimeout = TimeSpan.FromSeconds(12),
+            isDefault: true);
+        services.AddTxnFuseNpgsql<SecondaryDatabase>(
+            secondary,
+            options => options.DefaultTimeout = TimeSpan.FromSeconds(18));
+
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        ITransactionExecutor primaryExecutor =
+            provider.GetRequiredKeyedService<ITransactionExecutor>("primary");
+        ITransactionExecutor secondaryExecutor =
+            provider.GetRequiredKeyedService<ITransactionExecutor>(typeof(SecondaryDatabase));
+
+        Guid committedPrimary = Guid.NewGuid();
+        Guid committedSecondary = Guid.NewGuid();
+        Guid rolledBackPrimary = Guid.NewGuid();
+
+        TransactionResult<Guid> primaryCommit = await primaryExecutor.ExecuteAsync(
+            async (context, cancellationToken) =>
+            {
+                await InsertAsync(context.Connection, context.Transaction, committedPrimary, "primary", cancellationToken);
+                return TransactionDecision<Guid>.Success(committedPrimary);
+            });
+        TransactionResult<Guid> secondaryCommit = await secondaryExecutor.ExecuteAsync(
+            async (context, cancellationToken) =>
+            {
+                await InsertAsync(context.Connection, context.Transaction, committedSecondary, "secondary", cancellationToken);
+                return TransactionDecision<Guid>.Success(committedSecondary);
+            });
+        TransactionResult<Guid> primaryRollback = await primaryExecutor.ExecuteAsync(
+            async (context, cancellationToken) =>
+            {
+                await InsertAsync(context.Connection, context.Transaction, rolledBackPrimary, "rollback", cancellationToken);
+                return TransactionDecision<Guid>.Failed(new InvalidOperationException("expected rollback"));
+            });
+
+        Assert.True(primaryCommit.IsCommitted, primaryCommit.Exception?.ToString());
+        Assert.True(secondaryCommit.IsCommitted, secondaryCommit.Exception?.ToString());
+        Assert.False(primaryRollback.IsCommitted);
+        Assert.Equal(1, await CountAsync(primary, committedPrimary));
+        Assert.Equal(1, await CountAsync(secondary, committedSecondary));
+        Assert.Equal(0, await CountAsync(primary, rolledBackPrimary));
+        Assert.Same(
+            provider.GetRequiredService<ITransactionCoordinator>(),
+            provider.GetRequiredKeyedService<ITransactionCoordinator>("primary"));
+        Assert.Equal(
+            TimeSpan.FromSeconds(12),
+            provider.GetRequiredKeyedService<TransactionOptions>("primary").DefaultTimeout);
+        Assert.Equal(
+            TimeSpan.FromSeconds(18),
+            provider.GetRequiredKeyedService<TransactionOptions>(typeof(SecondaryDatabase)).DefaultTimeout);
+
+        await using DbConnection borrowedConnection = await primary.OpenConnectionAsync();
+        ITransactionCoordinator primaryCoordinator =
+            provider.GetRequiredKeyedService<ITransactionCoordinator>("primary");
+        await using DbTransaction borrowedTransaction =
+            await borrowedConnection.BeginTransactionAsync();
+        await using IExternalTransactionScope joined =
+            await primaryCoordinator.JoinAsync(borrowedConnection, borrowedTransaction);
+        Guid borrowedId = Guid.NewGuid();
+        await InsertAsync(
+            borrowedConnection,
+            joined.Transaction,
+            borrowedId,
+            "borrowed",
+            CancellationToken.None);
+        await joined.PrepareForExternalCommitAsync();
+        await borrowedTransaction.CommitAsync();
+        await joined.NotifyExternalCompletionAsync(TransactionOutcome.Committed);
+
+        Assert.Equal(ConnectionState.Open, borrowedConnection.State);
+        Assert.Equal(1, await CountAsync(primary, borrowedId));
+        Assert.Equal(1, await CountAsync(primary, borrowedId));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            secondaryExecutor.ExecuteParticipantAsync(
+                joined,
+                (_, _) => ValueTask.FromResult(TransactionDecision<int>.Success(1))).AsTask());
+    }
+
+    private sealed class SecondaryDatabase
+    {
     }
 
     private static async Task CreateTableAsync(NpgsqlDataSource dataSource)

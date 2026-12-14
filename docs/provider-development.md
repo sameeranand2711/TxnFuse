@@ -1,6 +1,6 @@
 # Developing a TxnFuse Database Provider Adapter
 
-This guide describes the public extension surface implemented in TxnFuse `1.0.0-rc.2`.
+This guide describes the public extension surface implemented in TxnFuse `1.0.0-rc.3`.
 It does not introduce or certify a provider adapter for a database beyond TxnFuse.Npgsql.
 
 ## Public package dependencies

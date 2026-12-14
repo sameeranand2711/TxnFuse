@@ -24,6 +24,10 @@ public sealed class TransactionOptions
     /// <summary>Whether provider savepoint operations are available when explicitly requested.</summary>
     public bool EnableSavepoints { get; set; } = true;
 
+    /// <summary>Default replay policy used when retry execution options are not supplied explicitly.</summary>
+    public TransactionExecutionOptions DefaultExecutionOptions { get; set; } =
+        new TransactionExecutionOptions();
+
     /// <summary>Validates values before any database resource is acquired.</summary>
     public void Validate()
     {
@@ -47,5 +51,12 @@ public sealed class TransactionOptions
         {
             throw new ArgumentOutOfRangeException(nameof(NotificationTimeout));
         }
+
+        if (DefaultExecutionOptions is null)
+        {
+            throw new ArgumentOutOfRangeException(nameof(DefaultExecutionOptions));
+        }
+
+        DefaultExecutionOptions.Validate();
     }
 }
