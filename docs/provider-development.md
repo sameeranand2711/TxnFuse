@@ -102,7 +102,12 @@ not restore transaction usability.
 
 ## Dependency injection
 
-The core registration is singleton-based:
+TxnFuse supports both a legacy unkeyed composition and independent named or strongly typed keyed
+configurations. Each named configuration binds its provider, connection factory, retry policy,
+options, and observers to its key. It is resolved explicitly; TxnFuse does not route based on the
+connection or infer which provider to use.
+
+For a single unkeyed provider, the core registration remains singleton-based:
 
 ```csharp
 services.AddTxnFuse(options =>
@@ -116,9 +121,50 @@ services.Replace(
     ServiceDescriptor.Singleton<ITransactionProvider, MyProvider>());
 ```
 
-If the adapter package owns a provider-specific registration helper, call `services.AddTxnFuse`
-first and replace `ITransactionConnectionFactory` and `ITransactionProvider`. Do not remove
+An adapter that provides a helper for this single-provider composition can call `services.AddTxnFuse`
+and replace the unkeyed `ITransactionConnectionFactory` and `ITransactionProvider`. Do not remove
 services that the application is not replacing unless the adapter explicitly owns the composition.
+
+To register separate providers in one service collection, use named or strongly typed keys instead
+of replacing the unkeyed provider:
+
+```csharp
+public sealed class OrdersDatabase { }
+public sealed class AuditDatabase { }
+
+services.AddTxnFuseConfiguration<OrdersDatabase>(
+    builder => builder
+        .UseProvider<OrdersProvider>()
+        .UseConnectionFactory<OrdersConnectionFactory>());
+
+services.AddTxnFuseConfiguration(
+    "audit",
+    builder => builder
+        .UseProvider(new AuditProvider())
+        .UseConnectionFactory(new AuditConnectionFactory()));
+```
+
+Provider and factory types can be activated by DI through `ActivatorUtilities`; supplied instances
+are used as-is. The registrations are keyed singletons, so provider, factory, retry policy, and
+observer implementations must be safe for their registered lifetime.
+
+Consumers can use native Microsoft keyed DI or the TxnFuse resolver:
+
+```csharp
+ITransactionExecutor orders = serviceProvider
+    .GetRequiredKeyedService<ITransactionExecutor>(typeof(OrdersDatabase));
+ITransactionExecutor audit = serviceProvider
+    .GetRequiredKeyedService<ITransactionExecutor>("audit");
+
+ITransactionCoordinatorResolver resolver =
+    serviceProvider.GetRequiredService<ITransactionCoordinatorResolver>();
+ITransactionCoordinator ordersCoordinator = resolver.GetCoordinator<OrdersDatabase>();
+ITransactionCoordinator auditCoordinator = resolver.GetCoordinator("audit");
+```
+
+Mark one named registration as `isDefault: true` if it should also serve unkeyed
+`ITransactionCoordinator` and `ITransactionExecutor` consumers. Without an explicit named default,
+any legacy unkeyed registration remains available; registration order does not select a default.
 
 Custom retry policy:
 
@@ -127,6 +173,9 @@ services.Replace(
     ServiceDescriptor.Singleton<ITransactionRetryPolicy, MyRetryPolicy>());
 ```
 
+For a named configuration, set the policy on that configuration's builder with
+`.UseRetryPolicy<MyRetryPolicy>()` or `.UseRetryPolicy(new MyRetryPolicy())`.
+
 Custom observer:
 
 ```csharp
@@ -134,9 +183,10 @@ services.RemoveAll<ITransactionObserver>();
 services.AddSingleton<ITransactionObserver, MyObserver>();
 ```
 
-The standard container has no keyed or named provider registration. One `TransactionCoordinator`
-binds one provider and factory. For separate databases, create separate compositions or direct
-coordinator instances.
+The `Replace` and `RemoveAll` examples above customize the unkeyed composition. Named configuration
+observers are attached per key using `.AddObserver<TObserver>()` or
+`.AddObserver(new MyObserver())`. Different keyed configurations can coordinate their own local
+transactions, but they do not create a distributed or cross-database atomic transaction.
 
 ## Retry and replay obligations
 
