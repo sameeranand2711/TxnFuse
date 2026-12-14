@@ -507,44 +507,42 @@ public lifecycle extension point. There is no structured logging package or cust
 
 ### Provider selection
 
-There is one unkeyed singleton `ITransactionProvider`, `ITransactionConnectionFactory`, and
-`TransactionCoordinator` in the standard DI registration. One container resolves one selected
-provider. Direct construction of separate `TransactionCoordinator` instances is possible for
-separate provider-specific compositions.
+The standard unkeyed DI registration provides one selected `ITransactionProvider`,
+`ITransactionConnectionFactory`, and `TransactionCoordinator`.
+
+Applications that need multiple configurations can register independent named or strongly typed
+configurations. Each key can select its own provider, connection factory, retry policy, options,
+and observers. Resolve the configuration explicitly through Microsoft keyed DI or
+`ITransactionCoordinatorResolver`; TxnFuse does not infer a provider from the connection or execute
+an implicit route.
 
 ## Using multiple database providers
 
-The current implementation does not provide named/keyed DI provider registration or select a
-provider from `ITransactionExecutor` based on a database key. Therefore, this container shape does
-not support a transaction spanning multiple providers as one atomic transaction:
+Named and strongly typed DI configurations support separate local transactions for independent
+providers or database instances:
 
 ```csharp
-// Not supported: choosing a provider by key through TxnFuse v1.0 DI.
+services.AddTxnFuseConfiguration(
+    "orders",
+    builder => builder
+        .UseProvider(new OrdersProvider())
+        .UseConnectionFactory(new OrdersConnectionFactory()));
+
+services.AddTxnFuseConfiguration<InventoryDatabase>(
+    builder => builder
+        .UseProvider(new InventoryProvider())
+        .UseConnectionFactory(new InventoryConnectionFactory()));
+
+ITransactionExecutor orders = serviceProvider
+    .GetRequiredKeyedService<ITransactionExecutor>("orders");
+ITransactionExecutor inventory = serviceProvider
+    .GetRequiredKeyedService<ITransactionExecutor>(typeof(InventoryDatabase));
 ```
 
-Safe current alternatives are:
-
-1. Build a separate DI container or scope composition, with one provider and its factory in each.
-2. Construct separate `TransactionCoordinator` instances directly with each provider/factory.
-3. Route at the application service boundary and keep separate transaction contexts local to each
-   database. Do not represent two independent transactions as a distributed atomic commit.
-
-For separate transactions in one application process:
-
-```csharp
-ITransactionCoordinator postgres = new TransactionCoordinator(
-    options,
-    provider: new PostgreSqlProvider(),
-    connectionFactory: postgresFactory);
-
-ITransactionCoordinator sqlServer = new TransactionCoordinator(
-    options,
-    provider: new SqlServerProvider(),
-    connectionFactory: sqlServerFactory);
-```
-
-The class names above must be replaced by actual public adapter implementations. It is the
-application's responsibility to keep each context with its authoritative connection.
+This allows one application host to coordinate separate transactions in separate database contexts.
+It does not make those contexts one atomic transaction. Cross-provider distributed commit semantics,
+automatic provider discovery, and database connection routing are not provided; the application
+must select the configuration and use its actual shared connection and transaction.
 
 ## Ownership and caller-owned participation
 
@@ -696,7 +694,8 @@ apply their own telemetry export/redaction policy.
 ## Limitations and non-goals
 
 - No distributed transaction or cross-database atomic commit.
-- No database connection routing or provider selection by key in v1.0 DI.
+- No database connection routing or automatic provider discovery. Named/keyed provider selection
+  requires an explicit registered key.
 - No independent idempotency, outbox, durable workflow, or recovery database.
 - No universal interception of commands run directly on an exposed raw connection.
 - EF Core, Dapper, and provider package support depend on consumer enlistment using the exact
