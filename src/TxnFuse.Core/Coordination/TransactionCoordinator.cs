@@ -17,6 +17,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     private readonly ITransactionProvider _provider;
     private readonly IReadOnlyList<ITransactionObserver> _observers;
     private readonly ITransactionRetryPolicy _retryPolicy;
+    private readonly string? _configurationKey;
 
     /// <summary>Creates a coordinator. A connection factory is required only for factory-owned execution.</summary>
     public TransactionCoordinator(
@@ -24,7 +25,8 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
         ITransactionProvider? provider = null,
         IEnumerable<ITransactionObserver>? observers = null,
         ITransactionConnectionFactory? connectionFactory = null,
-        ITransactionRetryPolicy? retryPolicy = null)
+        ITransactionRetryPolicy? retryPolicy = null,
+        string? configurationKey = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _options.Validate();
@@ -32,6 +34,9 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
         _observers = observers?.ToArray() ?? [];
         _connectionFactory = connectionFactory;
         _retryPolicy = retryPolicy ?? new DefaultTransactionRetryPolicy();
+        _configurationKey = string.IsNullOrWhiteSpace(configurationKey)
+            ? null
+            : configurationKey.Trim();
     }
 
     /// <inheritdoc />
@@ -218,6 +223,7 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
         activity?.SetTag("txnfuse.transaction.id", identity.LogicalId);
         activity?.SetTag("txnfuse.attempt.id", identity.AttemptId);
         activity?.SetTag("txnfuse.provider", identity.Provider);
+        activity?.SetTag("txnfuse.configuration", identity.ConfigurationKey);
         TransactionScope? scope = null;
         T? value = default;
         Exception? failure = null;
@@ -423,6 +429,17 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     }
 
     /// <inheritdoc />
+    public ValueTask<TransactionResult<T>> ExecuteWithRetryAsync<T>(
+        Func<ITransactionContext, CancellationToken, ValueTask<TransactionDecision<T>>> operation,
+        string? correlationId = null,
+        CancellationToken cancellationToken = default) =>
+        ExecuteWithRetryAsync(
+            operation,
+            _options.DefaultExecutionOptions,
+            correlationId,
+            cancellationToken);
+
+    /// <inheritdoc />
     public async ValueTask<TransactionResult<T>> ExecuteParticipantAsync<T>(
         ITransactionContext context,
         Func<ITransactionContext, CancellationToken, ValueTask<TransactionDecision<T>>> operation,
@@ -430,6 +447,16 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(operation);
+        if (!string.Equals(
+            context.Identity.ConfigurationKey,
+            _configurationKey,
+            StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Transaction participation is incompatible with this configuration. " +
+                $"Participant configuration '{context.Identity.ConfigurationKey ?? "default"}' " +
+                $"cannot be used by coordinator configuration '{_configurationKey ?? "default"}'.");
+        }
         ITransactionContext participantContext = context is TransactionScope scope
             ? new TransactionScope.TransactionContextView(scope)
             : context;
@@ -490,18 +517,20 @@ public sealed class TransactionCoordinator : ITransactionCoordinator, ITransacti
     }
 
     private TransactionIdentity CreateIdentity(string? correlationId) =>
-        TransactionIdentity.Create(correlationId, _provider.Name);
+        TransactionIdentity.Create(correlationId, _provider.Name, _configurationKey);
 
     private static void RecordDiagnostics<T>(TransactionResult<T> result, long start, Activity? activity)
     {
         activity?.SetTag("txnfuse.operation.status", result.OperationStatus.ToString());
         activity?.SetTag("txnfuse.database.outcome", result.DatabaseOutcome.ToString());
         activity?.SetTag("txnfuse.failure.stage", result.FailureStage.ToString());
+        activity?.SetTag("txnfuse.configuration", result.Identity.ConfigurationKey);
         var tags = new TagList
         {
             { "provider", result.Identity.Provider ?? "unknown" },
             { "outcome", result.DatabaseOutcome.ToString() },
-            { "operation", result.OperationStatus.ToString() }
+            { "operation", result.OperationStatus.ToString() },
+            { "configuration", result.Identity.ConfigurationKey ?? "default" }
         };
         TxnFuseDiagnostics.Executions.Add(1, tags);
         TxnFuseDiagnostics.Duration.Record(Stopwatch.GetElapsedTime(start).TotalMilliseconds, tags);

@@ -7,11 +7,22 @@ public sealed record TransactionIdentity(
     string? CorrelationId,
     int AttemptNumber,
     string? Provider,
-    DateTimeOffset CreatedAtUtc)
+    DateTimeOffset CreatedAtUtc,
+    string? ConfigurationKey = null)
 {
     /// <summary>Creates a new logical transaction and its first physical attempt.</summary>
-    public static TransactionIdentity Create(string? correlationId = null, string? provider = null) =>
-        new(Guid.NewGuid(), Guid.NewGuid(), correlationId, 1, provider, DateTimeOffset.UtcNow);
+    public static TransactionIdentity Create(
+        string? correlationId = null,
+        string? provider = null,
+        string? configurationKey = null) =>
+        new(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            correlationId,
+            1,
+            provider,
+            DateTimeOffset.UtcNow,
+            configurationKey);
 
     /// <summary>Creates a distinct physical attempt while retaining logical correlation.</summary>
     public TransactionIdentity NextAttempt(string? provider = null) =>

@@ -32,4 +32,12 @@ public interface ITransactionExecutor
         TransactionExecutionOptions executionOptions,
         string? correlationId = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes with the configuration-specific default replay policy.
+    /// </summary>
+    ValueTask<TransactionResult<T>> ExecuteWithRetryAsync<T>(
+        Func<ITransactionContext, CancellationToken, ValueTask<TransactionDecision<T>>> operation,
+        string? correlationId = null,
+        CancellationToken cancellationToken = default);
 }
